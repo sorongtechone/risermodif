@@ -1144,15 +1144,31 @@ end
 local ServersContentFrame, SettingsContentFrame, AboutContentFrame
 
 local function SwitchTab(tab)
+    local env = _G.RiserEnv or {}
     local muted = Color3.fromRGB(150, 150, 160)
+    local frames = {
+        Chat = ChatContentFrame,
+        Servers = env.ServersContentFrame or ServersContentFrame,
+        Settings = env.SettingsContentFrame or SettingsContentFrame,
+        About = env.AboutContentFrame or AboutContentFrame,
+    }
+
     ChatTabBtn.TextColor3 = (tab == "Chat") and CurrentThemeColor or muted
     ServersTabBtn.TextColor3 = (tab == "Servers") and CurrentThemeColor or muted
     SettingsTabBtn.TextColor3 = (tab == "Settings") and CurrentThemeColor or muted
     AboutTabBtn.TextColor3 = (tab == "About") and CurrentThemeColor or muted
-    ChatContentFrame.Visible = (tab == "Chat")
-    if ServersContentFrame then ServersContentFrame.Visible = (tab == "Servers") end
-    if SettingsContentFrame then SettingsContentFrame.Visible = (tab == "Settings") end
-    if AboutContentFrame then AboutContentFrame.Visible = (tab == "About") end
+
+    for name, frame in pairs(frames) do
+        if frame and frame.Parent then
+            frame.Visible = (name == tab)
+        end
+    end
+
+    if not frames[tab] then
+        warn("[RiserChat] Tab '" .. tostring(tab) .. "' belum tersedia. Periksa status modul sc3/sc4.")
+        return false
+    end
+    return true
 end
 
 -- ============================================
@@ -1244,112 +1260,89 @@ end)
 -- ============================================
 local BASE = "https://raw.githubusercontent.com/sorongtechone/risermodif/refs/heads/main/"
 
-local LoadedParts = {}
-local PartErrors = {}
+_G.RiserEnv.LoadState = _G.RiserEnv.LoadState or {}
+_G.RiserEnv.LoadErrors = _G.RiserEnv.LoadErrors or {}
 
-local function loadPart(name)
+local function loadPart(name, expectedFields)
+    local env = _G.RiserEnv
     local url = BASE .. name
-    local sourceOk, source = pcall(function()
+    env.LoadState[name] = "downloading"
+    env.LoadErrors[name] = nil
+
+    local okFetch, source = pcall(function()
         return game:HttpGet(url)
     end)
-
-    if not sourceOk then
-        PartErrors[name] = "HTTP request gagal: " .. tostring(source)
-        warn("[RiserChat] " .. PartErrors[name])
-        return false
-    end
-
-    if type(source) ~= "string" or source == "" then
-        PartErrors[name] = "Source kosong"
-        warn("[RiserChat] " .. name .. ": " .. PartErrors[name])
+    if not okFetch or type(source) ~= "string" or source == "" then
+        local err = "Gagal mengambil source: " .. tostring(source)
+        env.LoadState[name] = "failed"
+        env.LoadErrors[name] = err
+        warn("[RiserChat] " .. name .. " | " .. err)
         return false
     end
 
     if type(loadstring) ~= "function" then
-        PartErrors[name] = "loadstring tidak tersedia di executor"
-        warn("[RiserChat] " .. name .. ": " .. PartErrors[name])
+        local err = "loadstring tidak tersedia di executor"
+        env.LoadState[name] = "failed"
+        env.LoadErrors[name] = err
+        warn("[RiserChat] " .. name .. " | " .. err)
         return false
     end
 
-    local compileOk, chunk, compileError = pcall(loadstring, source, "@RiserChat/" .. name)
-    if not compileOk or type(chunk) ~= "function" then
-        PartErrors[name] = tostring(compileError or chunk or "Gagal compile")
-        warn("[RiserChat] Syntax error " .. name .. ": " .. PartErrors[name])
+    local chunk, compileError = loadstring(source)
+    if not chunk then
+        local err = "Syntax error: " .. tostring(compileError)
+        env.LoadState[name] = "failed"
+        env.LoadErrors[name] = err
+        warn("[RiserChat] " .. name .. " | " .. err)
         return false
     end
 
-    local sharedEnv = setmetatable({
-        Env = _G.RiserEnv,
-        RiserEnv = _G.RiserEnv,
-        _G = _G,
-    }, {
-        __index = _G,
-        __newindex = function(_, key, value)
-            _G[key] = value
-        end,
-    })
+    env.LoadState[name] = "running"
+    local okRun, runError = pcall(chunk)
+    if not okRun then
+        local err = "Runtime error: " .. tostring(runError)
+        env.LoadState[name] = "failed"
+        env.LoadErrors[name] = err
+        warn("[RiserChat] " .. name .. " | " .. err)
+        return false
+    end
 
-    if type(setfenv) == "function" then
-        local envOk, envError = pcall(setfenv, chunk, sharedEnv)
-        if not envOk then
-            PartErrors[name] = "Gagal set environment: " .. tostring(envError)
-            warn("[RiserChat] " .. name .. ": " .. PartErrors[name])
-            return false
+    if expectedFields then
+        for _, field in ipairs(expectedFields) do
+            if not env[field] then
+                local err = "Modul selesai tetapi tidak mengekspor Env." .. field
+                env.LoadState[name] = "incomplete"
+                env.LoadErrors[name] = err
+                warn("[RiserChat] " .. name .. " | " .. err)
+                return false
+            end
         end
     end
 
-    local runOk, runError = pcall(chunk)
-    if not runOk then
-        PartErrors[name] = tostring(runError)
-        warn("[RiserChat] Runtime error " .. name .. ": " .. PartErrors[name])
-        return false
-    end
-
-    LoadedParts[name] = true
-    PartErrors[name] = nil
-    print("[RiserChat] " .. name .. " LOADED")
+    env.LoadState[name] = "loaded"
+    print("[RiserChat] " .. name .. " berhasil dimuat")
     return true
 end
 
 local function loadAllParts()
-    local ok2 = loadPart("sc2.lua")
-    local ok3 = loadPart("sc3.lua")
-    local ok4 = loadPart("sc4.lua")
-
     local env = _G.RiserEnv
-    if env then
-        ServersContentFrame = env.ServersContentFrame or env.ServersFrame or ServersContentFrame
-        SettingsContentFrame = env.SettingsContentFrame or env.SettingsFrame or SettingsContentFrame
-        AboutContentFrame = env.AboutContentFrame or env.AboutFrame or AboutContentFrame
-    end
 
-    if ServersContentFrame and ServersContentFrame.Parent then
-        ServersContentFrame.Visible = false
-    else
-        warn("[RiserChat] Tab Servers belum membuat ServersContentFrame. Periksa sc3.lua")
-    end
+    loadPart("sc2.lua", {"StickerPanel"})
+    local ok3 = loadPart("sc3.lua", {"ServersContentFrame", "RefreshBtn", "loadServers"})
+    local ok4 = loadPart("sc4.lua", {"SettingsContentFrame", "AboutContentFrame", "rebuildDropdown"})
 
-    if SettingsContentFrame and SettingsContentFrame.Parent then
-        SettingsContentFrame.Visible = false
-    else
-        warn("[RiserChat] Tab Settings belum membuat SettingsContentFrame. Periksa sc4.lua")
-    end
+    ServersContentFrame = env.ServersContentFrame
+    SettingsContentFrame = env.SettingsContentFrame
+    AboutContentFrame = env.AboutContentFrame
 
-    if AboutContentFrame and AboutContentFrame.Parent then
-        AboutContentFrame.Visible = false
-    else
-        warn("[RiserChat] Tab About belum membuat AboutContentFrame. Periksa sc4.lua")
+    if not ok3 then
+        warn("[RiserChat] Tab SERVERS tidak tersedia: " .. tostring(env.LoadErrors["sc3.lua"]))
     end
-
-    env.LoadedParts = LoadedParts
-    env.PartErrors = PartErrors
-    env.LoadPart = loadPart
+    if not ok4 then
+        warn("[RiserChat] Tab SETTINGS/ABOUT tidak tersedia: " .. tostring(env.LoadErrors["sc4.lua"]))
+    end
 
     SwitchTab("Chat")
-
-    if not ok2 then warn("[RiserChat] Sticker Panel gagal dimuat") end
-    if not ok3 then warn("[RiserChat] Tab Servers gagal dimuat") end
-    if not ok4 then warn("[RiserChat] Tab Settings/About gagal dimuat") end
 end
 
 -- ============================================
